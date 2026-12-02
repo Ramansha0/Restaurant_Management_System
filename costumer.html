@@ -121,6 +121,7 @@ section .sub { display:block; text-align:center; color:#9a8f8a; font-size:12.5px
   display:flex; flex-direction:column;
 }
 .food-item:hover { transform:translateY(-5px); box-shadow:0 16px 30px rgba(0,0,0,0.13); }
+.food-item.unavailable { display:none !important; }   /* sold out: always hidden, even while filtering */
 .food-item img { width:100%; height:170px; object-fit:cover; display:block; }
 .img-fb{
   width:100%; height:170px; display:grid; place-items:center; font-size:56px;
@@ -192,6 +193,17 @@ section .sub { display:block; text-align:center; color:#9a8f8a; font-size:12.5px
 
 /* ---------- Footer ---------- */
 footer { text-align:center; padding:40px 20px; background:#fff; box-shadow:0 -5px 20px rgba(0,0,0,0.05); margin-top:45px; }
+
+/* ---------- Sold-out notice toast ---------- */
+.menu-toast{
+  position:fixed; left:50%; bottom:92px; z-index:9999;
+  transform:translate(-50%,16px); opacity:0; pointer-events:none;
+  max-width:calc(100vw - 32px); background:#333; color:#fff;
+  font-size:12.5px; font-weight:500; line-height:1.45; text-align:center;
+  padding:10px 16px; border-radius:14px; box-shadow:0 10px 28px rgba(0,0,0,.28);
+  transition:opacity .2s, transform .2s;
+}
+.menu-toast.show{ opacity:1; transform:translate(-50%,0); }
 
 /* ---------- Mobile order CTA ---------- */
 .order-cta{
@@ -714,6 +726,7 @@ footer { text-align:center; padding:40px 20px; background:#fff; box-shadow:0 -5p
 </footer>
 
 <button class="order-cta" id="orderCta">🛒 0 items selected — Tap to Order ⬆</button>
+<div class="menu-toast" id="menuToast" role="status" aria-live="polite"></div>
 
 <script>
 // Horizontal scroll functionality (works for every menu row)
@@ -735,6 +748,7 @@ window.addEventListener('scroll', () => {
 
 // Cart state + quantity steppers (each dish can be added multiple times)
 const cart           = new Map();   // dish name -> quantity
+const dishPainters   = new Map();   // dish name -> stepper repaint (used when a dish sells out)
 const cartCount      = document.getElementById('cart-count');
 const selectedItems  = document.getElementById('selectedItems');
 const indicator      = document.querySelector('.indicator');
@@ -761,6 +775,8 @@ document.querySelectorAll('.pick-row').forEach(function (row) {
   const box = row.querySelector('input.add');
   if (!box) return;
   const name = box.dataset.name;
+  const card = box.closest('.food-item');
+  if (card) card.dataset.dish = name;   // canonical name used by the availability filter
 
   const ctl = document.createElement('div');
   ctl.className = 'qty-ctl is-empty';
@@ -786,6 +802,7 @@ document.querySelectorAll('.pick-row').forEach(function (row) {
     ctl.classList.toggle('has-item', q > 0);
     plus.textContent = q === 0 ? '＋ Add' : '+';
   }
+  dishPainters.set(name, paint);
   function change(d){
     const q = (cart.get(name) || 0) + d;
     if (q <= 0) cart.delete(name); else cart.set(name, q);
@@ -868,7 +885,9 @@ function applyFilters(){
   });
 
   document.querySelectorAll('section[id]').forEach(function (sec) {
-    const visible = [...sec.querySelectorAll('.food-item')].some(c => c.style.display !== 'none');
+    const visible = [...sec.querySelectorAll('.food-item')].some(c =>
+      c.style.display !== 'none' && !c.classList.contains('unavailable')
+    );
     sec.style.display = visible ? '' : 'none';
   });
 }
@@ -884,6 +903,69 @@ document.querySelectorAll('#vegSwitch .sw-btn').forEach(function (btn) {
 
 // Search box works together with the Non-Veg filter
 searchBox.addEventListener('input', applyFilters);
+</script>
+
+<script>
+// ===== Menu availability: hide sold-out dishes + clean the cart =====
+const menuToast = document.getElementById('menuToast');
+let menuToastTimer = null;
+
+function dishNameOf(card){
+  if (card.dataset.dish) return card.dataset.dish;        // canonical name from data-name
+  const h3 = card.querySelector('h3');
+  if (!h3) return '';
+  const clone = h3.cloneNode(true);
+  clone.querySelectorAll('.veg-tag, .spicy-tag').forEach(t => t.remove());
+  return clone.textContent.trim();
+}
+
+function showMenuToast(message){
+  if (!menuToast) return;
+  menuToast.textContent = message;
+  menuToast.classList.add('show');
+  clearTimeout(menuToastTimer);
+  menuToastTimer = setTimeout(() => menuToast.classList.remove('show'), 3200);
+}
+
+function applyAvailability(names){
+  const soldOut = new Set(names || []);
+  const removed = [];
+
+  document.querySelectorAll('.food-item').forEach(function (card){
+    const name = dishNameOf(card);
+    const off  = soldOut.has(name);
+    card.classList.toggle('unavailable', off);
+
+    // If a dish just sold out, take it out of the cart and reset its stepper.
+    if (off && cart.has(name)){
+      cart.delete(name);
+      removed.push(name);
+      const paint = dishPainters.get(name);
+      if (paint) paint();
+    }
+  });
+
+  if (removed.length){
+    refreshOrder();
+    showMenuToast('⚠️ ' + removed.join(', ') + (removed.length > 1 ? ' are' : ' is') +
+                  ' sold out and removed from your cart.');
+  }
+
+  applyFilters();   // also hides sections that no longer have visible dishes
+}
+
+async function refreshAvailability(){
+  try {
+    const res  = await fetch('/api/availability.php', { cache: 'no-store' });
+    const data = await res.json();
+    if (data.ok && Array.isArray(data.unavailable)) applyAvailability(data.unavailable);
+  } catch (e) {
+    /* network hiccup: keep showing the full menu */
+  }
+}
+
+refreshAvailability();
+setInterval(refreshAvailability, 15000);
 </script>
 </body>
 </html>

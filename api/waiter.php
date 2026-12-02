@@ -13,8 +13,11 @@
        existing cards update in place (no flashing), only
        genuinely new cards animate, served cards fade out.
      Works without JavaScript too (<noscript> refresh).
+   - Menu availability strip: tap a dish to mark it sold out
+     (or tap again to put it back on the menu).
    ============================================================ */
 include 'config.php';
+include 'menu.php';
 
 /* ---------- status -> label / badge class / state ----------
    'Pending' rows may still exist from older data; they display
@@ -74,6 +77,38 @@ function cards_html(array $rows) {
                .   '</form>'
                . '</div>';
     }
+    return $html;
+}
+
+/* ---------- menu availability strip (server render; JS toggles it in place) ---------- */
+function availability_strip_html(array $catalog, array $unavailable) {
+    $off  = array_flip($unavailable);
+    $html = '';
+
+    foreach ($catalog as $name => $item) {
+        $is_off   = isset($off[$name]);
+        $esc_name = htmlspecialchars($name, ENT_QUOTES, 'UTF-8');
+        $emoji    = htmlspecialchars((string)($item['emoji'] ?? '🍽️'), ENT_QUOTES, 'UTF-8');
+        $img      = trim((string)($item['img'] ?? ''));
+        $title    = $is_off ? 'Sold out — tap to make available' : 'Available — tap to mark sold out';
+
+        $html .= '<button type="button" class="dish-chip' . ($is_off ? ' unavailable' : '') . '"'
+               .   ' data-name="' . $esc_name . '"'
+               .   ' aria-pressed="' . ($is_off ? 'true' : 'false') . '"'
+               .   ' title="' . $title . '">'
+               .   '<span class="dish-thumb">'
+               .     '<span class="dish-emoji" aria-hidden="true">' . $emoji . '</span>';
+
+        if ($img !== '') {
+            $html .= '<img src="' . htmlspecialchars($img, ENT_QUOTES, 'UTF-8') . '" alt="" loading="lazy"'
+                   . ' onerror="this.style.display=\'none\'">';
+        }
+
+        $html .= '</span>'
+               .   '<span class="dish-name">' . $esc_name . '</span>'
+               . '</button>';
+    }
+
     return $html;
 }
 
@@ -165,6 +200,11 @@ if (($_GET['ajax'] ?? '') === 'view') {
 
 /* --- normal page load --- */
 $view = load_orders($con);
+
+$menu_catalog     = menu_catalog();
+$menu_unavailable = menu_unavailable_names($con);
+if (!is_array($menu_unavailable)) { $menu_unavailable = array(); }
+
 $con->close();
 ?>
 <!DOCTYPE html>
@@ -288,6 +328,57 @@ $con->close();
   .s-num.pop{ animation:pop .3s ease; }
   @keyframes pop{ 0%{ transform:scale(1); } 45%{ transform:scale(1.14); } 100%{ transform:scale(1); } }
 
+  /* ---------- Menu availability ---------- */
+  .avail-section{
+    background:var(--card); border:1px solid var(--line); border-radius:12px;
+    padding:14px 16px 10px; margin-bottom:22px;
+  }
+  .avail-section .section-title{ margin-bottom:9px; }
+  .avail-hint{ font-size:11px; color:var(--faint); margin-left:2px; }
+  .avail-strip{
+    display:flex; gap:8px; overflow-x:auto; padding:3px 2px 8px;
+    scrollbar-width:thin; scrollbar-color:#ffd9cc transparent;
+  }
+  .avail-strip::-webkit-scrollbar{ height:5px; }
+  .avail-strip::-webkit-scrollbar-thumb{ background:#ffd9cc; border-radius:999px; }
+  .dish-chip{
+    flex:0 0 76px; width:76px; border:none; background:none; cursor:pointer;
+    display:flex; flex-direction:column; align-items:center; gap:6px;
+    padding:4px 2px 5px; border-radius:10px; transition:.15s;
+  }
+  .dish-chip:hover{ background:var(--brand-soft); }
+  .dish-chip:active{ transform:scale(.96); }
+  .dish-thumb{
+    position:relative; width:44px; height:44px; border-radius:50%; overflow:hidden;
+    display:grid; place-items:center; background:linear-gradient(135deg,#ffe8dd,#ffd0ba);
+    border:2px solid #fff; box-shadow:0 2px 8px rgba(120,72,50,.16); flex:0 0 auto;
+  }
+  .dish-thumb img{ position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+  .dish-emoji{ font-size:20px; line-height:1; }
+  .dish-name{
+    font-size:10.5px; font-weight:500; color:var(--ink2); text-align:center;
+    line-height:1.25; max-width:76px; display:-webkit-box;
+    -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden;
+  }
+  .dish-chip.unavailable .dish-thumb{ background:#ece9e7; }
+  .dish-chip.unavailable .dish-thumb img{ filter:grayscale(1); opacity:.4; }
+  .dish-chip.unavailable .dish-emoji{ filter:grayscale(1); opacity:.4; }
+  .dish-chip.unavailable .dish-thumb::after{
+    content:''; position:absolute; left:-30%; right:-30%; top:50%; height:3px;
+    background:#dc2626; border-radius:3px; transform:translateY(-50%) rotate(-45deg);
+    box-shadow:0 0 0 1px rgba(255,255,255,.65); z-index:2;
+  }
+  .dish-chip.unavailable .dish-name{ color:var(--faint); }
+  .dish-chip[aria-busy="true"]{ opacity:.55; pointer-events:none; }
+  .dish-toast{
+    position:fixed; left:50%; bottom:24px; z-index:950;
+    transform:translate(-50%,16px); opacity:0; pointer-events:none;
+    background:var(--ink); color:#fff; font-size:12.5px; font-weight:500;
+    padding:9px 16px; border-radius:999px; box-shadow:0 8px 24px rgba(0,0,0,.28);
+    max-width:calc(100vw - 32px); text-align:center; transition:opacity .2s, transform .2s;
+  }
+  .dish-toast.show{ opacity:1; transform:translate(-50%,0); }
+
   /* ---------- Section title ---------- */
   .section-title{ display:flex; align-items:center; gap:10px; margin-bottom:14px; }
   .section-title h2{ font-size:15.5px; font-weight:600; }
@@ -371,6 +462,10 @@ $con->close();
     .s-ico svg{ width:15px; height:15px; }
     .s-num{ font-size:18px; }
     .s-label{ font-size:9px; }
+    .avail-section{ padding:12px 12px 8px; margin-bottom:16px; }
+    .avail-hint{ font-size:10px; }
+    .dish-chip{ flex-basis:70px; width:70px; }
+    .dish-name{ font-size:9.5px; max-width:70px; }
     .orders{ grid-template-columns:1fr; }
     .sidebar{
       position:fixed; top:0; left:-104%; width:76%; max-width:250px; height:100vh;
@@ -447,6 +542,14 @@ $con->close();
         </div>
       </div>
 
+      <section class="avail-section" aria-labelledby="availTitle">
+        <div class="section-title">
+          <h2 id="availTitle">Menu availability</h2>
+          <span class="avail-hint">tap a dish to mark it sold out · tap again to re-enable</span>
+        </div>
+        <div class="avail-strip" id="availStrip"><?php echo availability_strip_html($menu_catalog, $menu_unavailable); ?></div>
+      </section>
+
       <div class="section-title">
         <h2>Live Orders</h2>
         <span class="section-sub">oldest waiting on top</span>
@@ -459,6 +562,7 @@ $con->close();
 </div>
 
 <div class="overlay" id="overlay"></div>
+<div class="dish-toast" id="dishToast" role="status" aria-live="polite"></div>
 
 <footer>Raman Restaurant · Staff interface</footer>
 
@@ -641,6 +745,60 @@ document.addEventListener('submit', (e) => {
   form.dataset.busy = '1';
   setTimeout(() => { delete form.dataset.busy; }, 4000);
 });
+
+/* ================= Menu availability =================
+   Separate from the order poll: tapping a dish updates just that
+   chip, so the live-order diff is never disturbed. */
+const availStrip = document.getElementById('availStrip');
+const dishToast  = document.getElementById('dishToast');
+let dishToastTimer = null;
+
+function showDishToast(message){
+  if (!dishToast) return;
+  dishToast.textContent = message;
+  dishToast.classList.add('show');
+  clearTimeout(dishToastTimer);
+  dishToastTimer = setTimeout(() => dishToast.classList.remove('show'), 2600);
+}
+
+if (availStrip) {
+  availStrip.addEventListener('click', async (e) => {
+    const chip = e.target.closest('.dish-chip');
+    if (!chip || chip.getAttribute('aria-busy') === 'true') return;
+
+    const name = chip.dataset.name || '';
+    if (!name) return;
+
+    // Currently unavailable -> make available (1); otherwise mark sold out (0)
+    const makeAvailable = chip.classList.contains('unavailable') ? '1' : '0';
+    chip.setAttribute('aria-busy', 'true');
+
+    try {
+      const body = new URLSearchParams();
+      body.append('name', name);
+      body.append('available', makeAvailable);
+
+      const res  = await fetch('/api/availability.php', {
+        method: 'POST',
+        body,
+        headers: { 'Accept': 'application/json' }
+      });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || 'Update failed');
+
+      chip.classList.toggle('unavailable', !data.available);
+      chip.setAttribute('aria-pressed', data.available ? 'false' : 'true');
+      chip.title = data.available
+        ? 'Available — tap to mark sold out'
+        : 'Sold out — tap to make available';
+      showDishToast(data.available ? name + ' is available again' : name + ' marked as sold out');
+    } catch (err) {
+      showDishToast('Could not update ' + name + ' — please try again');
+    } finally {
+      chip.removeAttribute('aria-busy');
+    }
+  });
+}
 
 /* ================= Sidebar (mobile) ================= */
 const hamburger = document.getElementById('hamburger');

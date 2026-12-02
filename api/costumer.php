@@ -2,6 +2,7 @@
 // Order confirmation page - saves the order into phpMyAdmin (defaultdb.orders + history)
 // and shows a professional bill (SN / Item / Price / Total) + a star-rating system.
 include 'config.php';
+include 'menu.php';
 
 // Show Nepali time on the bill, no matter where the server is hosted
 date_default_timezone_set('Asia/Kathmandu');
@@ -100,51 +101,92 @@ $selected   = '';
 $bill       = array();   // rows for the bill table
 $total      = 0;
 $has_unknown = false;    // true if a dish was not found in $MENU
+$removed_unavailable = array();   // sold-out dishes stripped from this order
 
 if (isset($_POST['selected']) && isset($_POST['table'])) {
     $selected = trim($_POST['selected']);
     $table    = trim($_POST['table']);
 
     if ($selected !== '' && $table !== '') {
-        // Prepared statements: safe against SQL injection
-        $stmt = $con->prepare("INSERT INTO orders (`Table`, `Items`) VALUES (?, ?)");
-        $stmt->bind_param("ss", $table, $selected);
-        $ok = $stmt->execute();
-        if ($ok) { $order_id = $stmt->insert_id; }   // real order number from the database
+        /* --- Safety net: strip dishes the waiter marked sold out ---
+           Compare after removing the "(2x)" quantity suffix. */
+        $unavailable = menu_unavailable_names($con);
+        if (!is_array($unavailable)) { $unavailable = array(); }
+        $sold_out = array();
+        foreach ($unavailable as $sold_name) {
+            $sold_out[strtolower(trim((string)$sold_name))] = true;
+        }
+        $kept     = array();
+        $removed  = array();
 
-        // NOTE: history is NOT written here anymore. An order is archived
-        // into history only after the waiter confirms it as SERVED
-        // (see api/waiter.php). That keeps history = served orders only.
+        foreach (explode(',', $selected) as $part) {
+            $part = trim($part);
+            if ($part === '') { continue; }
 
-        $order_ok = $ok;
-        $message  = $ok ? '' : "❌ Error: " . htmlspecialchars($con->error);
-
-        // Turn "Momo, Butter Chicken(2x)" into bill rows with prices.
-        // "Item(3x)" means the dish was selected 3 times.
-        $names = explode(',', $selected);
-        foreach ($names as $name) {
-            $name = trim($name);
-            if ($name === '') { continue; }
-
-            $qty     = 1;
-            $display = $name;
-
-            // Split "Item(3x)" -> Item   +   qty 3
-            if (preg_match('/^(.*?)\((\d+)x\)$/u', $name, $m)) {
-                $display = trim($m[1]);
-                $qty     = max(1, (int)$m[2]);
+            $dish = $part;
+            if (preg_match('/^(.*?)\((\d+)x\)$/u', $part, $m)) {
+                $dish = trim($m[1]);
             }
 
-            $price = isset($MENU[$display]) ? $MENU[$display] : null;
-            if ($price === null) { $has_unknown = true; }
-            else {
-                $price  = $price * $qty;   // line total = unit price x quantity
-                $total += $price;          // running order total
+            if (isset($sold_out[strtolower($dish)])) {
+                if (!in_array($dish, $removed, true)) { $removed[] = $dish; }
+                continue;
             }
 
-            $label = $qty > 1 ? $display . ' ×' . $qty : $display;
+            $kept[] = $part;
+        }
 
-            $bill[] = array('sn' => count($bill) + 1, 'name' => $label, 'price' => $price);
+        if (!$kept) {
+            if ($removed) {
+                $message = "⚠️ Sorry — " . htmlspecialchars(implode(', ', $removed))
+                         . " just sold out. Please choose again from the menu.";
+            } else {
+                $message = "⚠️ No order data received.";
+            }
+        } else {
+            $selected = implode(', ', $kept);
+            $removed_unavailable = $removed;
+
+            // Prepared statements: safe against SQL injection
+            $stmt = $con->prepare("INSERT INTO orders (`Table`, `Items`) VALUES (?, ?)");
+            $stmt->bind_param("ss", $table, $selected);
+            $ok = $stmt->execute();
+            if ($ok) { $order_id = $stmt->insert_id; }   // real order number from the database
+
+            // NOTE: history is NOT written here anymore. An order is archived
+            // into history only after the waiter confirms it as SERVED
+            // (see api/waiter.php). That keeps history = served orders only.
+
+            $order_ok = $ok;
+            $message  = $ok ? '' : "❌ Error: " . htmlspecialchars($con->error);
+
+            // Turn "Momo, Butter Chicken(2x)" into bill rows with prices.
+            // "Item(3x)" means the dish was selected 3 times.
+            $names = explode(',', $selected);
+            foreach ($names as $name) {
+                $name = trim($name);
+                if ($name === '') { continue; }
+
+                $qty     = 1;
+                $display = $name;
+
+                // Split "Item(3x)" -> Item   +   qty 3
+                if (preg_match('/^(.*?)\((\d+)x\)$/u', $name, $m)) {
+                    $display = trim($m[1]);
+                    $qty     = max(1, (int)$m[2]);
+                }
+
+                $price = isset($MENU[$display]) ? $MENU[$display] : null;
+                if ($price === null) { $has_unknown = true; }
+                else {
+                    $price  = $price * $qty;   // line total = unit price x quantity
+                    $total += $price;          // running order total
+                }
+
+                $label = $qty > 1 ? $display . ' ×' . $qty : $display;
+
+                $bill[] = array('sn' => count($bill) + 1, 'name' => $label, 'price' => $price);
+            }
         }
     } else {
         $message = "⚠️ No order data received.";
@@ -466,6 +508,10 @@ $js_items  = json_encode($selected);
         </tr>
       </tbody>
     </table>
+
+    <?php if ($removed_unavailable): ?>
+      <div class="bill-note">⚠️ Sold out and removed from this order: <?php echo htmlspecialchars(implode(', ', $removed_unavailable)); ?>.</div>
+    <?php endif; ?>
 
     <?php if ($has_unknown): ?>
       <div class="bill-note">* Items marked with “—” are not on the price list; the final price will be confirmed at the counter.</div>
