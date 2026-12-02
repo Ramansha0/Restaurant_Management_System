@@ -9,6 +9,8 @@
     { "source": "/waiter.php", "destination": "/api/waiter.php" },
     { "source": "/history", "destination": "/api/history.php" },
     { "source": "/history.php", "destination": "/api/history.php" },
+    { "source": "/book", "destination": "/api/book.php" },
+    { "source": "/book.php", "destination": "/api/book.php" },
     { "source": "/qr", "destination": "/api/qr.php" },
     { "source": "/qr.php", "destination": "/api/qr.php" },
     { "source": "/costumer.php", "destination": "/api/costumer.php" }

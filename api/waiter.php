@@ -18,6 +18,7 @@
    ============================================================ */
 include 'config.php';
 include 'menu.php';
+include 'book_lib.php';
 
 /* ---------- status -> label / badge class / state ----------
    'Pending' rows may still exist from older data; they display
@@ -205,6 +206,9 @@ $menu_catalog     = menu_catalog();
 $menu_unavailable = menu_unavailable_names($con);
 if (!is_array($menu_unavailable)) { $menu_unavailable = array(); }
 $menu_soldout_count = count($menu_unavailable);
+
+$book_stats = book_stats($con);
+$book_count = (int)$book_stats['count'];
 
 $con->close();
 ?>
@@ -527,6 +531,10 @@ $con->close();
       <a href="/api/history.php">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 8v4l2.5 2"/></svg>
         History
+      </a>
+      <a href="/api/book.php">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h12v20l-3-2-3 2-3-2-3 2V2z"/><path d="M9 7h6M9 11h6M9 15h4"/></svg>
+        Book <span class="side-count" id="sideBook"><?php echo $book_count; ?></span>
       </a>
     </nav>
     <div class="side-foot">Staff view · QR ordering system</div>

@@ -1,11 +1,14 @@
 <?php
 /* ============================================================
-   ORDER HISTORY - served-orders archive (v3)
+   ORDER HISTORY - served-orders archive (v4)
    ------------------------------------------------------------
    Orders ONLY arrive here after a waiter confirms "Serve"
    on the waiter dashboard (customer ordering does not write
    to this table anymore), so everything listed was served.
    - Same orange & white theme as the waiter dashboard
+   - Each card shows the order total and a "Paid" button.
+     Paid records the transaction in the Book (api/book.php)
+     and leaves the served order here marked as Paid.
    - AJAX refresh every 5s with the same anti-flash DOM diff:
        existing cards stay still, new served orders fade in,
        clearing the history fades everything out.
@@ -13,6 +16,10 @@
    - Works without JavaScript too (<noscript> refresh)
    ============================================================ */
 include 'config.php';
+include 'menu.php';
+include 'book_lib.php';
+
+date_default_timezone_set('Asia/Kathmandu');
 
 /* ---------- history data load (rows + count) ---------- */
 function load_history($con) {
@@ -38,15 +45,26 @@ function load_history($con) {
     foreach ($rows as $r) {
         if (isset($r['ID'])) { $having_id = true; break; }
     }
+
+    // Which served orders have already been paid into the Book?
+    $paid_ids = book_paid_ids($con);
+
     foreach ($rows as $r) {
         $table = (string)($r['Table'] ?? '');
         $items = (string)($r['Items'] ?? '');
+        $id    = isset($r['ID']) ? (int)$r['ID'] : null;
         $key   = $having_id ? 'id' . (int)($r['ID'] ?? 0) : 'c' . $table . '|' . $items;
+        $bill  = order_breakdown($items);
+
         $normalized[] = array(
-            'key'   => $key,
-            'id'    => isset($r['ID']) ? (int)$r['ID'] : null,
-            'table' => $table,
-            'items' => $items,
+            'key'     => $key,
+            'id'      => $id,
+            'table'   => $table,
+            'items'   => $items,
+            'total'   => (int)$bill['total'],
+            'count'   => (int)$bill['count'],
+            'unknown' => (bool)$bill['unknown'],
+            'paid'    => ($id !== null && isset($paid_ids[$id])),
         );
     }
 
@@ -55,7 +73,15 @@ function load_history($con) {
     $r2 = $con->query("SELECT COUNT(*) AS c FROM orders");
     if ($r2) { $c = $r2->fetch_assoc(); $live = (int)($c['c'] ?? 0); $r2->free(); }
 
-    return array('ok' => (bool)$result, 'stats' => array('total' => count($normalized), 'live' => $live), 'rows' => $normalized);
+    return array(
+        'ok'    => (bool)$result,
+        'stats' => array(
+            'total' => count($normalized),
+            'live'  => $live,
+            'book'  => count($paid_ids),
+        ),
+        'rows'  => $normalized,
+    );
 }
 
 /* ---------- Items text -> "to deliver" list (costumer.php "(2x)" format) ---------- */
@@ -90,7 +116,21 @@ function cards_html(array $rows) {
     }
     $html = '';
     foreach ($rows as $row) {
-        $html .= '<div class="order-card history-card" data-key="' . htmlspecialchars($row['key']) . '">'
+        $paid  = !empty($row['paid']);
+        $total = 'Rs. ' . number_format((int)$row['total']);
+        $pay   = '';
+
+        if ($paid) {
+            $pay = '<span class="paid-chip">✓ Paid</span>';
+        } elseif ($row['id'] !== null) {
+            $pay = '<form method="POST" class="paid-form">'
+                 .   '<input type="hidden" name="ID" value="' . (int)$row['id'] . '">'
+                 .   '<button type="submit" name="paid" class="btn-paid">Paid</button>'
+                 . '</form>';
+        }
+
+        $html .= '<div class="order-card history-card" data-key="' . htmlspecialchars($row['key']) . '"'
+               .   ' data-total="' . (int)$row['total'] . '">'
                .   '<div class="oc-head">'
                .     '<div class="oc-ident">'
                .       '<div class="oc-table">Table <b>' . htmlspecialchars($row['table']) . '</b></div>'
@@ -98,6 +138,10 @@ function cards_html(array $rows) {
                .     '<span class="badge badge-serving"><span class="bdot"></span>Served</span>'
                .   '</div>'
                .   '<div class="items">' . item_rows_html($row['items']) . '</div>'
+               .   '<div class="oc-foot">'
+               .     '<div class="oc-total"><span>Total</span><b>' . $total . '</b></div>'
+               .     $pay
+               .   '</div>'
                . '</div>';
     }
     return $html;
@@ -107,6 +151,26 @@ function cards_html(array $rows) {
    DATABASE + ACTIONS
    ============================================================ */
 $con = db_orders();
+
+/* --- Paid: turn a served order into a Book transaction --- */
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['paid'])) {
+    $result = book_record_payment($con, $_POST['ID'] ?? 0);
+
+    if (!empty($result['ok'])) {
+        $status = 'ok';
+    } elseif (!empty($result['duplicate'])) {
+        $status = 'duplicate';
+    } else {
+        $status = 'error';
+    }
+
+    $con->close();
+
+    // Post/Redirect/Get with a small status banner
+    $base = strtok($_SERVER['REQUEST_URI'], '?');
+    header('Location: ' . $base . '?paid=' . $status);
+    exit;
+}
 
 /* --- Clear history (whole archive) --- */
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['clear'])) {
@@ -129,6 +193,21 @@ if (($_GET['ajax'] ?? '') === 'view') {
 /* --- normal page load --- */
 $view = load_history($con);
 $con->close();
+
+/* --- small banner after the Paid action --- */
+$flash      = '';
+$flash_type = '';
+$paid_state = (string)($_GET['paid'] ?? '');
+if ($paid_state === 'ok') {
+    $flash      = 'Order marked as paid — the transaction is now saved in the Book.';
+    $flash_type = 'ok';
+} elseif ($paid_state === 'duplicate') {
+    $flash      = 'That order is already recorded in the Book.';
+    $flash_type = 'warn';
+} elseif ($paid_state === 'error') {
+    $flash      = 'Could not mark that order as paid. Please try again.';
+    $flash_type = 'error';
+}
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -249,6 +328,13 @@ $con->close();
     border-radius:999px; background:var(--brand-soft); color:var(--brand-dark);
     font-size:11.5px; font-weight:600;
   }
+  .flash{
+    margin-bottom:14px; padding:10px 14px; border-radius:10px;
+    font-size:12.5px; font-weight:500; line-height:1.45;
+  }
+  .flash.ok{ background:var(--green-soft); color:var(--green); border:1px solid #bfe8cd; }
+  .flash.warn{ background:var(--amber-soft); color:var(--amber); border:1px solid #f2d49a; }
+  .flash.error{ background:var(--red-soft); color:var(--red); border:1px solid var(--red-line); }
 
   /* ---------- History cards ---------- */
   .orders{ display:grid; gap:14px; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); }
@@ -282,6 +368,31 @@ $con->close();
   .item-name{ color:var(--ink2); font-weight:500; }
   .item-qty{ color:var(--brand-dark); font-weight:700; font-size:12.5px; font-variant-numeric:tabular-nums; }
   .item-none{ font-size:12px; color:var(--faint); font-style:italic; padding:6px 0; }
+
+  /* ---------- Total + Paid action ---------- */
+  .oc-foot{
+    display:flex; align-items:center; justify-content:space-between; gap:10px;
+    margin-top:auto; padding-top:13px;
+  }
+  .oc-total{ font-size:11.5px; color:var(--muted); white-space:nowrap; }
+  .oc-total b{
+    color:var(--ink); font-size:14px; font-weight:700; margin-left:4px;
+    font-variant-numeric:tabular-nums;
+  }
+  .paid-form{ margin:0 0 0 auto; }
+  .btn-paid{
+    height:34px; padding:0 18px; border:none; border-radius:8px; cursor:pointer;
+    background:linear-gradient(120deg,var(--brand),var(--brand-dark)); color:#fff;
+    font-weight:600; font-size:12.5px; transition:.15s;
+    box-shadow:0 3px 10px rgba(255,99,71,.3);
+  }
+  .btn-paid:hover{ box-shadow:0 5px 14px rgba(255,99,71,.4); transform:translateY(-1px); }
+  .btn-paid:active{ transform:scale(.97); }
+  .paid-chip{
+    display:inline-flex; align-items:center; gap:5px; padding:5px 11px;
+    border-radius:999px; background:var(--green-soft); color:var(--green);
+    font-size:11.5px; font-weight:600; white-space:nowrap; margin-left:auto;
+  }
 
   /* ---------- Empty state ---------- */
   .empty{ grid-column:1/-1; text-align:center; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:44px 20px; }
@@ -368,6 +479,10 @@ $con->close();
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 8v4l2.5 2"/></svg>
         History <span class="side-count" id="sideCount"><?php echo (int)$view['stats']['total']; ?></span>
       </a>
+      <a href="/api/book.php">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h12v20l-3-2-3 2-3-2-3 2V2z"/><path d="M9 7h6M9 11h6M9 15h4"/></svg>
+        Book <span class="side-count" id="sideBook"><?php echo (int)$view['stats']['book']; ?></span>
+      </a>
     </nav>
     <div class="side-foot">Staff view · QR ordering system</div>
   </aside>
@@ -383,6 +498,10 @@ $con->close();
           <button type="submit" name="clear" class="btn-danger">Clear history</button>
         </form>
       </div>
+
+      <?php if ($flash !== ''): ?>
+        <div class="flash <?php echo htmlspecialchars($flash_type); ?>" role="status"><?php echo htmlspecialchars($flash); ?></div>
+      <?php endif; ?>
 
       <div class="orders" id="orderGrid"><?php echo cards_html($view['rows']); ?></div>
 
@@ -417,13 +536,38 @@ function itemsHtml(items){
   return count ? out.join('') : '<div class="item-none">No items recorded</div>';
 }
 
+function money(n){
+  n = Number(n) || 0;
+  return n.toLocaleString('en-US');
+}
+
+function paidHtml(row){
+  if (row.paid) return '<span class="paid-chip">✓ Paid</span>';
+  if (row.id === null || row.id === undefined) return '';
+  return '<form method="POST" class="paid-form">' +
+           '<input type="hidden" name="ID" value="' + row.id + '">' +
+           '<button type="submit" name="paid" class="btn-paid">Paid</button>' +
+         '</form>';
+}
+
+function footHtml(row){
+  return '<div class="oc-total"><span>Total</span><b>Rs. ' + money(row.total) + '</b></div>' +
+         paidHtml(row);
+}
+
 /* ================= Card DOM ================= */
 const grid = document.getElementById('orderGrid');
+
+function rowSig(row){
+  return [row.table, row.items, row.total, row.paid ? 1 : 0].join('|');
+}
 
 function buildCard(row){
   const el = document.createElement('div');
   el.className = 'order-card history-card entering';
   el.dataset.key = String(row.key);
+  el.dataset.total = row.total;
+  el.dataset.sig = rowSig(row);
   el.innerHTML =
     '<div class="oc-head">' +
       '<div class="oc-ident">' +
@@ -431,9 +575,27 @@ function buildCard(row){
       '</div>' +
       '<span class="badge badge-serving"><span class="bdot"></span>Served</span>' +
     '</div>' +
-    '<div class="items">' + itemsHtml(row.items) + '</div>';
+    '<div class="items">' + itemsHtml(row.items) + '</div>' +
+    '<div class="oc-foot">' + footHtml(row) + '</div>';
   el.addEventListener('animationend', () => el.classList.remove('entering'), { once:true });
   return el;
+}
+
+/* Update an existing card in place (e.g. it became Paid in another tab). */
+function paintCard(el, row){
+  el.dataset.key = String(row.key);
+  el.dataset.total = row.total;
+
+  const sig = rowSig(row);
+  if (el.dataset.sig === sig) return;   /* nothing changed - leave the DOM alone */
+  el.dataset.sig = sig;
+
+  const table = el.querySelector('.oc-table b');
+  if (table) table.textContent = row.table;
+  const items = el.querySelector('.items');
+  if (items) items.innerHTML = itemsHtml(row.items);
+  const foot = el.querySelector('.oc-foot');
+  if (foot) foot.innerHTML = footHtml(row);
 }
 
 /* ================= The anti-flash diff =================
@@ -458,6 +620,7 @@ function reconcile(rows){
     const el = take(String(row.key));
     const at = grid.children[idx] || null;
     if (el) {
+      paintCard(el, row);
       if (grid.children[idx] !== el) grid.insertBefore(el, at);
     } else {
       const card = buildCard(row);
@@ -480,6 +643,8 @@ function setStats(s){
   if (sc) sc.textContent = s.total;
   const so = document.getElementById('sideOrders');
   if (so) so.textContent = s.live;
+  const sb = document.getElementById('sideBook');
+  if (sb) sb.textContent = s.book;
 }
 
 /* ================= Live polling ================= */
@@ -529,6 +694,15 @@ document.addEventListener('submit', (e) => {
       e.preventDefault(); return;
     }
   }
+
+  if (action === 'paid') {
+    const card  = form.closest('.order-card');
+    const total = card ? Number(card.dataset.total || 0) : 0;
+    if (!window.confirm('Mark this order as PAID?\nRs. ' + money(total) + ' will be recorded in the Book.')) {
+      e.preventDefault(); return;
+    }
+  }
+
   form.dataset.busy = '1';
   setTimeout(() => { delete form.dataset.busy; }, 4000);
 });

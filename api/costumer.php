@@ -9,48 +9,10 @@ date_default_timezone_set('Asia/Kathmandu');
 
 /* ------------------------------------------------------------
    MENU PRICE LIST (Rs.)
-   Keep these lines in sync with the dishes in costumer.html.
-   When you add a new dish there, add its price here too.
+   Prices live in api/menu.php so the customer bill and the
+   waiter's Book always match. Add new dishes there.
    ------------------------------------------------------------ */
-$MENU = array(
-    // Suggested items
-    'Margherita Pizza'   => 950,
-    'Cheese Burger'      => 850,
-    'Butter Chicken'     => 950,
-    'Newari Khaja Set'   => 750,
-    // Popular menu
-    'Caesar Salad'       => 780,
-    'Chocolate Cake'     => 550,
-    'Ice Cream Sundae'   => 450,
-    'French Fries'       => 300,
-    'Chicken Tacos'      => 720,
-    'Sushi Platter'      => 2200,
-    'Grilled Steak'      => 2600,
-    'Pepperoni Pizza'    => 1150,
-    'Alfredo Pasta'      => 1050,
-    // Nepali specials
-    'Steamed Veg Momo'   => 250,
-    'Jhol Momo'          => 350,
-    'Fried Momo'         => 320,
-    'Chicken Sekuwa'     => 650,
-    'Dal Bhat Tarkari'   => 450,
-    'Chicken Thali'      => 620,
-    'Mutton Thali'       => 850,
-    'Chatamari'          => 400,
-    'Sel Roti'           => 120,
-    'Nepali Chowmein'    => 320,
-    'Aloo Tama'          => 350,
-    'Gundruk ko Jhol'    => 250,
-    // Indian favorites
-    'Veg Samosa'         => 160,
-    'Palak Paneer'       => 750,
-    'Chole Bhature'      => 580,
-    'Masala Dosa'        => 420,
-    'Pav Bhaji'          => 550,
-    'Tandoori Chicken'   => 950,
-    'Butter Naan'        => 150,
-    'Aloo Paratha'       => 220,
-);
+$MENU = menu_prices();
 
 $con = db_orders();
 

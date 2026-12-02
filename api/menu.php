@@ -8,7 +8,8 @@
                  photo fails to load)
    The waiter dashboard and the availability endpoint both use
    this list, so adding a dish here is enough for the sold-out
-   controls. Remember to also add its price in api/costumer.php.
+   controls. Remember to also add its price in menu_prices()
+   below, so the customer bill and the waiter's Book match.
    ============================================================ */
 
 function menu_catalog() {
@@ -152,6 +153,111 @@ function menu_catalog() {
             'img'   => 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcS8HiGab6pzo_DwH-6KvrPZCKO8mIFzy2vaNtxYdnt4-A&s=10',
             'emoji' => '🫓',
         ),
+    );
+}
+
+/* ---------- dish prices (Rs.) ----------
+   The customer bill and the waiter's Book both read from here,
+   so a paid transaction always uses the same prices as the menu. */
+function menu_prices() {
+    return array(
+        // Suggested items
+        'Margherita Pizza'   => 950,
+        'Cheese Burger'      => 850,
+        'Butter Chicken'     => 950,
+        'Newari Khaja Set'   => 750,
+        // Popular menu
+        'Caesar Salad'       => 780,
+        'Chocolate Cake'     => 550,
+        'Ice Cream Sundae'   => 450,
+        'French Fries'       => 300,
+        'Chicken Tacos'      => 720,
+        'Sushi Platter'      => 2200,
+        'Grilled Steak'      => 2600,
+        'Pepperoni Pizza'    => 1150,
+        'Alfredo Pasta'      => 1050,
+        // Nepali specials
+        'Steamed Veg Momo'   => 250,
+        'Jhol Momo'          => 350,
+        'Fried Momo'         => 320,
+        'Chicken Sekuwa'     => 650,
+        'Dal Bhat Tarkari'   => 450,
+        'Chicken Thali'      => 620,
+        'Mutton Thali'       => 850,
+        'Chatamari'          => 400,
+        'Sel Roti'           => 120,
+        'Nepali Chowmein'    => 320,
+        'Aloo Tama'          => 350,
+        'Gundruk ko Jhol'    => 250,
+        // Indian favorites
+        'Veg Samosa'         => 160,
+        'Palak Paneer'       => 750,
+        'Chole Bhature'      => 580,
+        'Masala Dosa'        => 420,
+        'Pav Bhaji'          => 550,
+        'Tandoori Chicken'   => 950,
+        'Butter Naan'        => 150,
+        'Aloo Paratha'       => 220,
+    );
+}
+
+/* Lowercase name -> price map, so lookups are not case-sensitive. */
+function menu_price_lookup() {
+    static $lookup = null;
+    if ($lookup !== null) { return $lookup; }
+
+    $lookup = array();
+    foreach (menu_prices() as $name => $price) {
+        $lookup[strtolower(trim($name))] = (int)$price;
+    }
+    return $lookup;
+}
+
+/* Turn "Butter Chicken(2x), French Fries(1x)" into priced lines.
+   Used by History (total + Paid button) and Book (transaction bill). */
+function order_breakdown($items_text) {
+    $lookup  = menu_price_lookup();
+    $lines   = array();
+    $total   = 0;
+    $count   = 0;
+    $unknown = false;
+
+    foreach (explode(',', (string)$items_text) as $part) {
+        $part = trim($part);
+        if ($part === '') { continue; }
+
+        $name = $part;
+        $qty  = 1;
+        if (preg_match('/^(.*?)\((\d+)x\)$/u', $part, $m)) {
+            $name = trim($m[1]);
+            $qty  = max(1, (int)$m[2]);
+        }
+
+        $unit       = null;
+        $line_total = null;
+        $key        = strtolower($name);
+        if (isset($lookup[$key])) {
+            $unit       = $lookup[$key];
+            $line_total = $unit * $qty;
+            $total     += $line_total;
+        } else {
+            $unknown = true;
+        }
+
+        $count += $qty;
+        $lines[] = array(
+            'name'  => $name,
+            'qty'   => $qty,
+            'unit'  => $unit,
+            'price' => $line_total,
+        );
+    }
+
+    return array(
+        'lines'   => $lines,
+        'total'   => $total,
+        'count'   => $count,
+        'unknown' => $unknown,
     );
 }
 
