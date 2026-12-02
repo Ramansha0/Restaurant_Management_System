@@ -204,6 +204,7 @@ $view = load_orders($con);
 $menu_catalog     = menu_catalog();
 $menu_unavailable = menu_unavailable_names($con);
 if (!is_array($menu_unavailable)) { $menu_unavailable = array(); }
+$menu_soldout_count = count($menu_unavailable);
 
 $con->close();
 ?>
@@ -231,6 +232,7 @@ $con->close();
     --red:#b91c1c; --red-soft:#fef2f2; --red-line:#fecaca;
   }
   *{ margin:0; padding:0; box-sizing:border-box; font-family:'Inter',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif; }
+  html{ scroll-behavior:smooth; }
   body{ background:var(--bg); color:var(--ink); min-height:100vh; }
   a{ text-decoration:none; }
   button{ font-family:inherit; }
@@ -307,6 +309,7 @@ $con->close();
     background:var(--brand-soft); color:var(--brand-dark); font-size:11px; font-weight:600;
     display:grid; place-items:center;
   }
+  .side-count.warn{ background:var(--red-soft); color:var(--red); }
   .sidebar nav a.active .side-count{ background:rgba(255,255,255,.22); color:#fff; }
   .side-foot{ margin-top:auto; padding:14px 18px; font-size:10.5px; color:var(--faint); border-top:1px solid var(--brand-line); }
 
@@ -331,10 +334,11 @@ $con->close();
   /* ---------- Menu availability ---------- */
   .avail-section{
     background:var(--card); border:1px solid var(--line); border-radius:12px;
-    padding:14px 16px 10px; margin-bottom:22px;
+    padding:14px 16px 10px; margin-bottom:22px; scroll-margin-top:76px;
   }
-  .avail-section .section-title{ margin-bottom:9px; }
-  .avail-hint{ font-size:11px; color:var(--faint); margin-left:2px; }
+  .avail-section:target{ border-color:var(--brand-line); box-shadow:0 0 0 3px rgba(255,99,71,.12); }
+  .avail-section .section-title{ margin-bottom:9px; flex-wrap:wrap; }
+  .avail-hint{ font-size:11px; color:var(--faint); margin-left:2px; line-height:1.4; }
   .avail-strip{
     display:flex; gap:8px; overflow-x:auto; padding:3px 2px 8px;
     scrollbar-width:thin; scrollbar-color:#ffd9cc transparent;
@@ -516,6 +520,10 @@ $con->close();
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 5h12M9 12h12M9 19h12M4 5h.01M4 12h.01M4 19h.01"/></svg>
         Orders <span class="side-count" id="sideCount"><?php echo (int)$view['stats']['total']; ?></span>
       </a>
+      <a href="#menuAvailability" id="navAvailability">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5h12M9 12h12M9 19h12"/><path d="m3 5 1.5 1.5L7 4"/><path d="m3 12 1.5 1.5L7 11"/><path d="m3 19 1.5 1.5L7 18"/></svg>
+        Menu availability <span class="side-count<?php echo $menu_soldout_count ? ' warn' : ''; ?>" id="availCount"><?php echo (int)$menu_soldout_count; ?></span>
+      </a>
       <a href="/api/history.php">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 8v4l2.5 2"/></svg>
         History
@@ -542,10 +550,10 @@ $con->close();
         </div>
       </div>
 
-      <section class="avail-section" aria-labelledby="availTitle">
+      <section class="avail-section" id="menuAvailability" aria-labelledby="availTitle">
         <div class="section-title">
           <h2 id="availTitle">Menu availability</h2>
-          <span class="avail-hint">tap a dish to mark it sold out · tap again to re-enable</span>
+          <span class="avail-hint">tap to hide a dish from the customer menu · tap again to re-enable</span>
         </div>
         <div class="avail-strip" id="availStrip"><?php echo availability_strip_html($menu_catalog, $menu_unavailable); ?></div>
       </section>
@@ -750,8 +758,16 @@ document.addEventListener('submit', (e) => {
    Separate from the order poll: tapping a dish updates just that
    chip, so the live-order diff is never disturbed. */
 const availStrip = document.getElementById('availStrip');
+const availCount = document.getElementById('availCount');
 const dishToast  = document.getElementById('dishToast');
 let dishToastTimer = null;
+
+function updateAvailCount(){
+  if (!availStrip || !availCount) return;
+  const n = availStrip.querySelectorAll('.dish-chip.unavailable').length;
+  availCount.textContent = n;
+  availCount.classList.toggle('warn', n > 0);
+}
 
 function showDishToast(message){
   if (!dishToast) return;
@@ -792,6 +808,7 @@ if (availStrip) {
         ? 'Available — tap to mark sold out'
         : 'Sold out — tap to make available';
       showDishToast(data.available ? name + ' is available again' : name + ' marked as sold out');
+      updateAvailCount();
     } catch (err) {
       showDishToast('Could not update ' + name + ' — please try again');
     } finally {
@@ -799,6 +816,7 @@ if (availStrip) {
     }
   });
 }
+updateAvailCount();
 
 /* ================= Sidebar (mobile) ================= */
 const hamburger = document.getElementById('hamburger');
@@ -812,6 +830,13 @@ function setMenu(open){
 }
 hamburger.addEventListener('click', () => setMenu(!sidebar.classList.contains('active')));
 overlay.addEventListener('click', () => setMenu(false));
+
+// Sidebar section shortcuts (e.g. Menu availability) close the mobile drawer
+document.querySelectorAll('.sidebar nav a[href^="#"]').forEach(link => {
+  link.addEventListener('click', () => {
+    if (window.innerWidth <= 600) setMenu(false);
+  });
+});
 </script>
 
 </body>
