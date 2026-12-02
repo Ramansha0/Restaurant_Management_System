@@ -52,6 +52,52 @@ function book_paid_ids($con) {
     return $ids;
 }
 
+/* ---------- date ranges ----------
+   today = from midnight today
+   week  = from Sunday (start of the week in Nepal)
+   month = from the 1st of this month
+   all   = no filter */
+function book_clean_range($range) {
+    if (!is_string($range)) { return 'all'; }
+    $range = strtolower(trim($range));
+    return in_array($range, array('today', 'week', 'month'), true) ? $range : 'all';
+}
+
+/* Nepal's week starts on Sunday (date('w') = 0). */
+function book_week_start_ts() {
+    return strtotime('today') - ((int)date('w') * 86400);
+}
+
+function book_range_start($range) {
+    $range = book_clean_range($range);
+    if ($range === 'today') { return date('Y-m-d 00:00:00'); }
+    if ($range === 'week')  { return date('Y-m-d 00:00:00', book_week_start_ts()); }
+    if ($range === 'month') { return date('Y-m-01 00:00:00'); }
+    return '';
+}
+
+function book_range_info($range) {
+    $range = book_clean_range($range);
+
+    if ($range === 'today') {
+        return array('key' => 'today', 'label' => 'Today', 'hint' => date('D, d M Y'));
+    }
+
+    if ($range === 'week') {
+        $start_ts = book_week_start_ts();
+        $hint = (date('Y-m-d', $start_ts) === date('Y-m-d'))
+              ? date('D, d M Y')
+              : date('d M', $start_ts) . ' – ' . date('d M Y');
+        return array('key' => 'week', 'label' => 'This week', 'hint' => $hint);
+    }
+
+    if ($range === 'month') {
+        return array('key' => 'month', 'label' => 'This month', 'hint' => date('F Y'));
+    }
+
+    return array('key' => 'all', 'label' => 'All time', 'hint' => 'Every paid transaction');
+}
+
 /* Summary used by the Book page and sidebar badges. */
 function book_stats($con) {
     $empty = array('count' => 0, 'revenue' => 0, 'items' => 0);
@@ -73,18 +119,34 @@ function book_stats($con) {
     );
 }
 
-/* All paid transactions, newest first. */
-function book_load($con) {
-    $rows  = array();
-    $stats = array('count' => 0, 'revenue' => 0, 'items' => 0);
+/* Paid transactions for one range, newest first. */
+function book_load($con, $range = 'all') {
+    $rows        = array();
+    $stats       = array('count' => 0, 'revenue' => 0, 'items' => 0);
+    $range       = book_clean_range($range);
+    $total_count = 0;
 
     if (!book_ensure_table($con)) {
-        return array('ok' => false, 'stats' => $stats, 'rows' => $rows);
+        return array('ok' => false, 'range' => $range, 'stats' => $stats, 'total_count' => 0, 'rows' => $rows);
     }
 
-    $res = $con->query("SELECT * FROM book ORDER BY PaidAt DESC, ID DESC");
+    // All-time count for the sidebar badge (independent of the filter).
+    $count_res = $con->query("SELECT COUNT(*) AS c FROM book");
+    if ($count_res) {
+        $count_row   = $count_res->fetch_assoc();
+        $total_count = (int)($count_row['c'] ?? 0);
+        $count_res->free();
+    }
+
+    $where = '';
+    $start = book_range_start($range);
+    if ($start !== '') {
+        $where = " WHERE PaidAt >= '" . $con->real_escape_string($start) . "'";
+    }
+
+    $res = $con->query("SELECT * FROM book" . $where . " ORDER BY PaidAt DESC, ID DESC");
     if (!$res) {
-        return array('ok' => false, 'stats' => $stats, 'rows' => $rows);
+        return array('ok' => false, 'range' => $range, 'stats' => $stats, 'total_count' => $total_count, 'rows' => $rows);
     }
 
     while ($r = $res->fetch_assoc()) {
@@ -121,7 +183,19 @@ function book_load($con) {
     }
     $res->free();
 
-    return array('ok' => true, 'stats' => $stats, 'rows' => $rows);
+    return array(
+        'ok'          => true,
+        'range'       => $range,
+        'stats'       => $stats,
+        'total_count' => $total_count,
+        'rows'        => $rows,
+    );
+}
+
+/* Remove every paid transaction (History stays untouched). */
+function book_clear($con) {
+    if (!book_ensure_table($con)) { return false; }
+    return (bool)$con->query("DELETE FROM book");
 }
 
 /* Record one served History order as a paid transaction.

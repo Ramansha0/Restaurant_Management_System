@@ -7,6 +7,8 @@
    - Same orange & white theme as the waiter dashboard
    - Card per transaction: table, date/time, items, total
    - Summary: transactions / revenue / items sold
+   - Filters: All time / Today / This week / This month
+   - Clear Book removes paid transactions (History is untouched)
    - AJAX refresh every 5s using the same anti-flash DOM diff
    - Works without JavaScript too (<noscript> refresh)
    ============================================================ */
@@ -39,11 +41,20 @@ function book_lines_html(array $lines) {
 }
 
 /* ---------- render transaction cards ---------- */
-function book_cards_html(array $rows) {
+function book_cards_html(array $rows, $range = 'all') {
     if (!$rows) {
-        return '<div class="empty"><div class="empty-ico">'
-             . '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h12v20l-3-2-3 2-3-2-3 2V2z"/><path d="M9 7h6M9 11h6M9 15h4"/></svg>'
-             . '</div><h3>No paid transactions yet</h3>'
+        $icon = '<div class="empty-ico">'
+              . '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h12v20l-3-2-3 2-3-2-3 2V2z"/><path d="M9 7h6M9 11h6M9 15h4"/></svg>'
+              . '</div>';
+
+        if (book_clean_range($range) !== 'all') {
+            return '<div class="empty">' . $icon
+                 . '<h3>No transactions in this period</h3>'
+                 . '<p>Try <a href="?range=all">All time</a> to see every paid transaction.</p></div>';
+        }
+
+        return '<div class="empty">' . $icon
+             . '<h3>No paid transactions yet</h3>'
              . '<p>Open <b>History</b> and press <b>Paid</b> on a served order — it will appear here.</p></div>';
     }
 
@@ -75,16 +86,31 @@ function book_cards_html(array $rows) {
    ============================================================ */
 $con = db_orders();
 
+/* --- Clear the whole Book (History rows stay untouched) --- */
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['clear_book'])) {
+    $range = book_clean_range($_POST['range'] ?? 'all');
+    $ok    = book_clear($con);
+    $con->close();
+
+    // Post/Redirect/Get with a status banner; keep the active filter
+    $base = strtok($_SERVER['REQUEST_URI'], '?');
+    header('Location: ' . $base . '?range=' . $range . '&cleared=' . ($ok ? '1' : 'error'));
+    exit;
+}
+
 /* --- AJAX endpoint: transactions + stats as JSON --- */
 if (($_GET['ajax'] ?? '') === 'view') {
     header('Content-Type: application/json; charset=utf-8');
-    echo json_encode(book_load($con), JSON_UNESCAPED_UNICODE);
+    echo json_encode(book_load($con, $_GET['range'] ?? 'all'), JSON_UNESCAPED_UNICODE);
     $con->close();
     exit;
 }
 
 /* --- normal page load --- */
-$view = book_load($con);
+$range      = book_clean_range($_GET['range'] ?? 'all');
+$range_info = book_range_info($range);
+$view       = book_load($con, $range);
+$book_total = (int)($view['total_count'] ?? 0);
 
 $live_orders = 0;
 $r = $con->query("SELECT COUNT(*) AS c FROM orders");
@@ -95,6 +121,17 @@ $r = $con->query("SELECT COUNT(*) AS c FROM history");
 if ($r) { $row = $r->fetch_assoc(); $history_count = (int)($row['c'] ?? 0); $r->free(); }
 
 $con->close();
+
+$flash      = '';
+$flash_type = '';
+$cleared    = (string)($_GET['cleared'] ?? '');
+if ($cleared === '1') {
+    $flash      = 'Book cleared — all paid transactions were removed. History is untouched.';
+    $flash_type = 'ok';
+} elseif ($cleared === 'error') {
+    $flash      = 'Could not clear the Book. Please try again.';
+    $flash_type = 'error';
+}
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -223,6 +260,42 @@ $con->close();
     border-radius:999px; background:var(--brand-soft); color:var(--brand-dark);
     font-size:11.5px; font-weight:600;
   }
+  .title-action{ margin-left:auto; }
+  .btn-danger{
+    height:34px; padding:0 14px; border-radius:8px; cursor:pointer; transition:.15s;
+    background:var(--card); border:1px solid var(--red-line); color:var(--red);
+    font-weight:600; font-size:12.5px;
+  }
+  .btn-danger:hover{ background:var(--red-soft); }
+
+  .flash{
+    margin-bottom:14px; padding:10px 14px; border-radius:10px;
+    font-size:12.5px; font-weight:500; line-height:1.45;
+  }
+  .flash.ok{ background:var(--green-soft); color:var(--green); border:1px solid #bfe8cd; }
+  .flash.error{ background:var(--red-soft); color:var(--red); border:1px solid var(--red-line); }
+
+  /* ---------- Date range filter ---------- */
+  .range-bar{
+    display:flex; align-items:center; gap:12px; flex-wrap:wrap;
+    margin-bottom:18px;
+  }
+  .range-tabs{
+    display:flex; flex-wrap:wrap; gap:4px;
+    background:var(--card); border:1px solid var(--line);
+    border-radius:10px; padding:4px;
+  }
+  .range-tab{
+    display:inline-flex; align-items:center; justify-content:center;
+    padding:7px 13px; border-radius:7px; font-size:12px; font-weight:500;
+    color:var(--ink2); white-space:nowrap; transition:.15s;
+  }
+  .range-tab:hover{ color:var(--brand-dark); background:var(--brand-soft); }
+  .range-tab.active{
+    color:#fff; background:linear-gradient(120deg,var(--brand),var(--brand-dark));
+    font-weight:600; box-shadow:0 2px 8px rgba(255,99,71,.3);
+  }
+  .range-note{ font-size:11.5px; color:var(--faint); }
 
   /* ---------- Transaction cards ---------- */
   .orders{ display:grid; gap:14px; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); }
@@ -277,6 +350,8 @@ $con->close();
   .empty h3{ font-size:15px; font-weight:600; color:var(--ink); }
   .empty p{ color:var(--muted); font-size:12.5px; margin-top:4px; }
   .empty b{ color:var(--ink2); }
+  .empty a{ color:var(--brand-dark); font-weight:600; }
+  .empty a:hover{ text-decoration:underline; }
 
   footer{
     text-align:center; padding:16px; font-size:11.5px; color:var(--faint);
@@ -303,6 +378,12 @@ $con->close();
     .s-ico svg{ width:15px; height:15px; }
     .s-num{ font-size:18px; }
     .s-label{ font-size:9px; }
+    .range-bar{ gap:8px; margin-bottom:14px; }
+    .range-tabs{ width:100%; flex-wrap:nowrap; overflow-x:auto; scrollbar-width:thin; }
+    .range-tab{ flex:1 0 auto; padding:7px 11px; font-size:11.5px; }
+    .range-note{ width:100%; }
+    .title-action{ margin-left:0; width:100%; }
+    .btn-danger{ width:100%; height:38px; }
     .orders{ grid-template-columns:1fr; }
     .sidebar{
       position:fixed; top:0; left:-104%; width:76%; max-width:250px; height:100vh;
@@ -363,7 +444,7 @@ $con->close();
       </a>
       <a class="active" href="/api/book.php">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h12v20l-3-2-3 2-3-2-3 2V2z"/><path d="M9 7h6M9 11h6M9 15h4"/></svg>
-        Book <span class="side-count" id="sideCount"><?php echo (int)$view['stats']['count']; ?></span>
+        Book <span class="side-count" id="sideCount"><?php echo $book_total; ?></span>
       </a>
     </nav>
     <div class="side-foot">Staff view · QR ordering system</div>
@@ -387,13 +468,31 @@ $con->close();
         </div>
       </div>
 
+      <div class="range-bar" aria-label="Transaction period">
+        <div class="range-tabs">
+          <a class="range-tab<?php echo $range === 'all' ? ' active' : ''; ?>" href="?range=all"<?php echo $range === 'all' ? ' aria-current="page"' : ''; ?>>All</a>
+          <a class="range-tab<?php echo $range === 'today' ? ' active' : ''; ?>" href="?range=today"<?php echo $range === 'today' ? ' aria-current="page"' : ''; ?>>Today</a>
+          <a class="range-tab<?php echo $range === 'week' ? ' active' : ''; ?>" href="?range=week"<?php echo $range === 'week' ? ' aria-current="page"' : ''; ?>>This week</a>
+          <a class="range-tab<?php echo $range === 'month' ? ' active' : ''; ?>" href="?range=month"<?php echo $range === 'month' ? ' aria-current="page"' : ''; ?>>This month</a>
+        </div>
+        <span class="range-note"><?php echo htmlspecialchars($range_info['label'] . ' · ' . $range_info['hint']); ?></span>
+      </div>
+
       <div class="section-title">
         <h2>Paid Transactions</h2>
         <span class="count-pill" id="bookCount"><?php echo (int)$view['stats']['count']; ?></span>
         <span class="section-sub">newest first</span>
+        <form method="POST" class="title-action">
+          <input type="hidden" name="range" value="<?php echo htmlspecialchars($range); ?>">
+          <button type="submit" name="clear_book" class="btn-danger">Clear Book</button>
+        </form>
       </div>
 
-      <div class="orders" id="orderGrid"><?php echo book_cards_html($view['rows']); ?></div>
+      <?php if ($flash !== ''): ?>
+        <div class="flash <?php echo htmlspecialchars($flash_type); ?>" role="status"><?php echo htmlspecialchars($flash); ?></div>
+      <?php endif; ?>
+
+      <div class="orders" id="orderGrid"><?php echo book_cards_html($view['rows'], $range); ?></div>
 
     </div>
   </main>
@@ -434,6 +533,7 @@ function linesHtml(lines){
 
 /* ================= Card DOM ================= */
 const grid = document.getElementById('orderGrid');
+const BOOK_RANGE = <?php echo json_encode($range); ?>;
 
 function buildCard(row){
   const el = document.createElement('div');
@@ -504,15 +604,17 @@ function popNum(el, value){
   void el.offsetWidth;
   el.classList.add('pop');
 }
-function setStats(s){
+function setStats(s, totalCount){
   popNum(stCount, s.count);
   popNum(stRevenue, 'Rs. ' + money(s.revenue));
   popNum(stItems, s.items);
 
   const bc = document.getElementById('bookCount');
   if (bc) bc.textContent = s.count;
+
+  // Sidebar badge always shows the all-time Book total, not the filter.
   const sc = document.getElementById('sideCount');
-  if (sc) sc.textContent = s.count;
+  if (sc) sc.textContent = (totalCount === undefined ? s.count : totalCount);
 }
 
 /* ================= Live polling ================= */
@@ -528,11 +630,11 @@ function refreshNote(){
 
 async function poll(){
   try {
-    const res  = await fetch(location.pathname + '?ajax=view', { cache:'no-store' });
+    const res  = await fetch(location.pathname + '?ajax=view&range=' + encodeURIComponent(BOOK_RANGE), { cache:'no-store' });
     const data = await res.json();
     if (data.ok) {
       reconcile(data.rows);
-      setStats(data.stats);
+      setStats(data.stats, data.total_count);
       pill.classList.remove('offline');
       lastSync = Date.now();
       refreshNote();
@@ -547,6 +649,25 @@ setInterval(() => { if (!document.hidden) poll(); }, 5000);   /* pause when tab 
 setInterval(refreshNote, 1000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
 document.getElementById('refreshBtn').addEventListener('click', poll);
+
+/* ================= Confirm clearing the Book =================
+   Delegated on document so it works with the server-rendered form. */
+document.addEventListener('submit', (e) => {
+  const form = e.target;
+  if (form.dataset.busy) { e.preventDefault(); return; }
+
+  let action = e.submitter ? e.submitter.name : '';
+  if (!action) { const b = form.querySelector('button[type=submit][name]'); if (b) action = b.name; }
+
+  if (action === 'clear_book') {
+    if (!window.confirm('Clear the ENTIRE Book?\nAll paid transactions will be deleted. History stays served and its orders will show as unpaid again. This cannot be undone.')) {
+      e.preventDefault(); return;
+    }
+  }
+
+  form.dataset.busy = '1';
+  setTimeout(() => { delete form.dataset.busy; }, 4000);
+});
 
 /* ================= Sidebar (mobile) ================= */
 const hamburger = document.getElementById('hamburger');
